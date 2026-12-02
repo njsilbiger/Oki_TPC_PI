@@ -165,18 +165,6 @@ gg.bar.all <- plot_bar(ps.all.rel.div,"frag_ID",fill="DIV")+
 gg.bar.all
 ggsave(gg.bar.all, file=here("Output/ITS2/its2.all.coralspecies.pdf"), h = 8, w = 16)
 
-sp_cols <- c(
-  "Acropora hyacinthus" = '#d8aedd',
-  "Echinopora lamellosa" = '#ba7999',
-  "Favites complanata"   = '#dd4124',
-  "Montipora aequituberculata" = '#ed8b00',
-  "Montipora vietnamensis" = '#efbc82',
-  "Pachyseris rugosa" = '#edd746',
-  "Pocillopora eydouxi" = '#d0e2af',
-  "Porites cylindrica" = '#45681e',
-  "Porites rus" = '#7bbcd5',
-  "Turbinaria frondens" = '#00496f'
-)
 
 ##Get dominant types to add to metadata
 
@@ -330,9 +318,14 @@ sym_cols <- c("C1" = "#3E7B31", "C15" = "#CC79A7", "C21" = "#E69F00",
 sym_dom_epred <- ggplot(probs, aes(x = .epred, y = full_species, fill = .category)) +
   stat_halfeye(.width = 0.95, normalize = "groups", point_size = 1) +
   facet_wrap(~ .category, nrow = 1) +
+  theme_classic(base_size = 18) +
   scale_fill_manual(values = sym_cols, guide = "none") +
+  scale_x_continuous(limits = c(0, 1), breaks = c(0, 0.5, 1))+
   labs(x = "Posterior probability of being the dominant symbiont", y = NULL) +
-  theme_classic()
+  theme(axis.text.y = element_text(face = "italic"), panel.spacing.x = unit(1, "lines"))
+sym_dom_epred
+
+ggsave(sym_dom_epred, file=here("Output/ITS2/its2.model.posterior.probs.pdf"), h = 4, w = 12)
 
 ## look at pairwise comparisons between the species for each symbiont type
 pair_draws <- probs %>%
