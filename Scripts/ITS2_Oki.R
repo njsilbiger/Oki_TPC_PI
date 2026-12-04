@@ -200,6 +200,7 @@ its2_dom <- meta |> left_join(its2.dom)
 
 write.csv(its2_dom, file = here("Data/ITS2/its2_dom.csv"), row.names = F)
 
+
 ##### ITS2 stats with multinomial models #####
 #read in data
 its2_dom <- read.csv(here("Data/ITS2/its2_dom.csv"))
