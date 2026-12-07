@@ -360,6 +360,51 @@ RespoR_Normalized %>%
   geom_point() +
   facet_wrap(~light_dark)
 
+#### Clean up data #####
+# read in data
+df <- read_csv(here("Data","RespoFiles","TPC","PnR_rates.csv"))
+df <- df %>% 
+  mutate(id_block = paste(sample_ID,run_block,PR)) %>%
+  mutate(full_ID = paste(sample_ID,run_block,temp_c_value, PR))
+#log_df <- df %>% mutate(logValues = log(Values))
+
+#remove data that is not biologically possible
+#and remove run 4
+bad_ids <- c("A01_TPC RUN1 24.5 NetPhoto","A01_TPC RUN1 26 NetPhoto", "A01_TPC RUN1 34 NetPhoto",
+             "F08_TPC RUN6 34 NetPhoto", "F08_TPC RUN6 28 NetPhoto","F08_TPC RUN6 28 GrossPhoto","F08_TPC RUN6 28 Respiration",
+             "A08_TPC RUN6 24.5 Respiration", "A08_TPC RUN6 24.5 NetPhoto", "A08_TPC RUN6 24.5 GrossPhoto",
+             "C08_TPC RUN6 24.5 Respiration", "C08_TPC RUN6 24.5 NetPhoto", "C08_TPC RUN6 24.5 GrossPhoto")
+bad_block <- c("B08_TPC RUN6 NetPhoto","")
+bad_run <- c("A06","B06","C06","G06","H06","I06","J06")
+
+df_no4 <- df %>%
+  mutate(outlier_run = frag_ID %in% bad_run) %>% #remove run 4 for most 
+  mutate(outlier_block = id_block %in% bad_block) %>% #remove a couple frags Run6
+  mutate(outlier_ids = full_ID %in% bad_ids) %>% #remove a couple individuals for NP
+  mutate(outlier_any = outlier_run | outlier_block | outlier_ids) 
+
+#check graph of values to remove
+ggplot(df_no4, aes(temp_c_value, Values, color = outlier_any)) +
+  geom_point() +
+  facet_wrap(PR ~ species, scales = "free_y") +
+  theme_bw()
+
+#drop outliers
+df_clean <- df_no4 %>% filter(!outlier_any)
+clean_pr_plot <- df_clean %>% 
+  ggplot(aes(x = temp_c_value, y = Values, group=frag_ID, color = run_block)) +
+  geom_point() +
+  geom_line() +
+  facet_wrap(~PR*species, scales = "free") +
+  theme_bw() +
+  labs(x = "Temperature °C", y = "umol.cm2.hr")+
+  theme(strip.background = element_rect(fill = "white"),
+        strip.text = element_text(face = "bold"))
+
+write_csv(df_clean, here("Data","RespoFiles","TPC","PnR_clean_no4.csv"))
+#removes 211 data points (makes sense, almost a whole run plus quite a few)
+df_clean <- read_csv(here("Data","RespoFiles","TPC","PnR_clean_no4.csv"))
+
 ##########################################################
 ### run an nls model for TPC curves for each species ###
 
@@ -376,49 +421,8 @@ library(broom)
 library(tidyverse)
 library(here)
 
-# read in data
-df <- read_csv(here("Data","RespoFiles","TPC","PnR_rates.csv"))
-df <- df %>% 
-  mutate(id_block = paste(sample_ID,run_block,PR)) %>%
-  mutate(full_ID = paste(sample_ID,run_block,temp_c_value, PR))
-#log_df <- df %>% mutate(logValues = log(Values))
-
-#remove data that is not biologically possible
-#and remove run 4
-bad_ids <- c("A01_TPC RUN1 24.5 NetPhoto","A01_TPC RUN1 26 NetPhoto", "A01_TPC RUN1 34 NetPhoto",
-             "F08_TPC RUN6 34 NetPhoto",
-             "A08_TPC RUN6 24.5 Respiration", "A08_TPC RUN6 24.5 NetPhoto", "A08_TPC RUN6 24.5 GrossPhoto",
-             "C08_TPC RUN6 24.5 Respiration", "C08_TPC RUN6 24.5 NetPhoto", "C08_TPC RUN6 24.5 GrossPhoto")
-bad_block <- c("B08_TPC RUN6 NetPhoto")
-bad_run <- "RUN4"
-
-df_no4 <- df %>%
-  mutate(outlier_run = run_block %in% bad_run) %>% #remove run 4 for all 
-  mutate(outlier_block = id_block %in% bad_block) %>% #remove a couple frags Run6
-  mutate(outlier_ids = full_ID %in% bad_ids) %>% #remove a couple individuals for NP
-  mutate(outlier_any = outlier_run | outlier_block | outlier_ids) 
-
-#check graph of values to remove
-ggplot(df_no4, aes(temp_c_value, Values, color = outlier_any)) +
-  geom_point() +
-  facet_wrap(PR ~ species, scales = "free_y") +
-  theme_bw()
-
-#drop outliers
-df_clean <- df_no4 %>% filter(!outlier_any)
-clean_pr_plot <- df_clean %>% 
-  ggplot(aes(x = temp_c_value, y = Values, group=frag_ID, color = species)) +
-  geom_point() +
-  geom_line() +
-  facet_wrap(~PR*species, scales = "free") +
-  theme_bw() +
-  labs(x = "Temperature °C", y = "umol.cm2.hr")+
-  theme(strip.background = element_rect(fill = "white"),
-        strip.text = element_text(face = "bold"))
-
-write_csv(df_clean, here("Data","RespoFiles","TPC","PnR_clean_no4.csv"))
+##Read in data
 df_clean <- read_csv(here("Data","RespoFiles","TPC","PnR_clean_no4.csv"))
-#removes 289 data points (makes sense, one whole run plus quite a few)
 
 #choose model for rTPC: 'sharpschoolhigh_1981'
 

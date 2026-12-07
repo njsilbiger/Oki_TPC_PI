@@ -1,29 +1,31 @@
 #Bayesian thermal performance curves (TPCs) with bayesTPC
 #Maya Powell
 #
-#What this script does:
-#  1. Fits a Bayesian TPC to every fragment for net photosynthesis, gross photosynthesis
-#     and respiration, then combines the results
-#  2. Builds one table of convergence diagnostics (R-hat, bulk ESS, tail ESS) for every
-#     parameter of every model, with a good/bad flag for each
-#  3. Builds one table of parameter estimates (posterior median and 95% HPD interval),
-#     including rmax and thermal breadth calculated from each fitted curve
-#  4. Saves posterior predictive check (PPC) plots for every model in one PDF
-#  5. Plots the fitted TPCs
-#
+#Fit Bayesian TPC to every fragment for net photosynthesis, gross photosynthesis and respiration, then combines the results
+#Diagnostics table (R-hat, bulk ESS, tail ESS) for every parameter of every model w/ good/bad flag for each
+#Estimates (posterior median and 95% HPD interval) for topt, e, rmax, and breadth (some from model, some calculated from fitted curve)
+#Posterior predictive check (PPC) plots for every model in one PDF
+#Fitted TPCs plots
+
+###If you have already run your models and want to look at your data:
+##Go to section "COMBINE THE THREE RATE TYPES"
+
+##Info about BayesTPC
 #bayesTPC: https://github.com/johnwilliamsmithjr/bayesTPC
-#paper:    https://besjournals.onlinelibrary.wiley.com/doi/full/10.1111/2041-210X.70004
+#paper: https://besjournals.onlinelibrary.wiley.com/doi/full/10.1111/2041-210X.70004
 
 library(here)
 library(tidyverse)
-library(nimble)     #does the MCMC sampling
-library(bayesTPC)   #remotes::install_github("johnwilliamsmithjr/bayesTPC")
-library(coda)       #HPD intervals
-library(posterior)  #R-hat and ESS
-library(bayesplot)  #posterior predictive check plots
-library(ggpubr)     #combining plots
+library(nimble) #mcmc
+#remotes::install_github("johnwilliamsmithjr/bayesTPC")
+library(bayesTPC)
+library(coda) #HPD intervals
+library(posterior) #R-hat and ESS
+library(bayesplot) #posterior predictive check plots
+library(ggplot2)
+library(ggpubr)
 
-#### 1. SETUP ####
+#### SETUP ####
 
 #The model: pawar_shsch, a Sharpe-Schoolfield curve with high-temperature inactivation.
 #Parameters:
@@ -34,27 +36,25 @@ library(ggpubr)     #combining plots
 #  sigma.sq variance of the data around the curve
 #Calculated from each fitted curve (not model parameters):
 #  rmax     the rate at T_opt (peak performance)
-#  breadth  width of the curve (ºC) where the rate is at least 80% of rmax.
-#           Its cool edge (t_low80) often falls below 24.5 ºC, our lowest temperature,
-#           so it is partly an extrapolation of the rising side of the curve.
+#  breadth  width of the curve (ºC) where the rate is at least 80% of rmax. Low/cool edge (t_low80) often <24.5 ºC - extrapolation of rising side of curve
 get_default_model_specification("pawar_shsch")
 
-T_REF     <- 27          #reference temperature (ºC), middle of our measured range (24.5-34)
-NITER     <- 20000       #MCMC iterations per chain
-BURN      <- 5000        #iterations discarded at the start of each chain (burn-in)
-NCHAINS   <- 4           #independent chains; R-hat compares them
-SAMPLER   <- "AF_slice"  #handles correlated parameters much better than the default "RW"
-THIN_SAVE <- 100        #save every 200th draw to keep files small
+T_REF     <- 27 #reference temperature (ºC), middle of our measured range (24.5-34)
+NITER     <- 20000 #MCMC iterations per chain
+BURN      <- 5000 #iterations discarded at the start of each chain (burn-in)
+NCHAINS   <- 4 #independent chains (R-hat compares them, >= 4 chains good for rhat)
+SAMPLER   <- "AF_slice" #handles correlated parameters much better than the default "RW"
+THIN_SAVE <- 100 #save every 100th draw to keep files smaller
 
-TEMP_GRID    <- seq(15, 50, by = 0.1)  #temperatures used to find breadth on each curve
-BREADTH_FRAC <- 0.8                    #breadth is measured at 80% of rmax
+TEMP_GRID    <- seq(15, 50, by = 0.1) #temperatures used to find breadth on each curve
+BREADTH_FRAC <- 0.8 #breadth is measured at 80% of rmax
 
 #Priors (nimble syntax; dgamma = shape, rate)
-#e and e_h use weakly informative priors from coral literature
+#e and e_h use weakly informative priors from literature
 #(e: mean 0.5 eV; e_h: mean 4 eV) - flat priors gave poorly mixing chains
 base_priors <- list(r_tref = "dunif(0, 5)",
-                    e      = "T(dgamma(4, 8), 0, 1)",       #removes ~4% of the prior (e above 1 eV)
-                    e_h    = "T(dgamma(2, 0.5), 1, 30)")    #keeps e_h above e, so the curve has a peak
+                    e      = "T(dgamma(4, 8), 0, 1)", #gamma + bounded between 0-1
+                    e_h    = "T(dgamma(2, 0.5), 1, 30)")    #gamma + bounded betweeen 1-30, keeps e_h above e, so the curve has a peak
 priors_by_PR <- list(
   NetPhoto    = c(base_priors, T_opt = "dunif(24, 40)"),
   GrossPhoto  = c(base_priors, T_opt = "dunif(24, 40)"),
@@ -62,16 +62,16 @@ priors_by_PR <- list(
 )
 
 #Data: one row per measurement (PR = rate type, Values = rate, temp_c_value = temperature)
-df_clean <- read_csv(here("Data", "RespoFiles", "TPC", "PnR_clean_no4.csv"))
+df_clean <- read_csv(here("Data","RespoFiles","TPC","PnR_clean_no4.csv"))
 
 #Species names for each fragment
 species_meta <- read_csv(here("Data", "RespoFiles", "TPC", "Fragment_Measurements_TPC.csv")) |>
   distinct(frag_ID, .keep_all = TRUE) |>
   select(frag_ID, full_species, species_ID)
 
-#### 2. HELPER FUNCTIONS ####
+#### HELPER FUNCTIONS ####
 
-#Evaluate the fitted curve at temperature Temp for every posterior draw
+#Evaluate the fitted curve at Temp for every posterior draw
 tpc_formula <- get_formula("pawar_shsch")
 eval_tpc <- function(draws, Temp) {
   eval(tpc_formula, envir = list(r_tref = draws$r_tref, e = draws$e,
@@ -85,7 +85,7 @@ summ_draws <- function(x) {
   tibble(median = median(x), lower = hpd[1], upper = hpd[2])
 }
 
-#95% HPD interval, in a form summarise_draws() can use (gives "lower" and "upper" columns)
+#95% HPD interval, in a form summarize_draws() can use (gives "lower" and "upper" columns)
 hpd95 <- function(x) HPDinterval(as.mcmc(x), prob = 0.95)[1, ]
 
 #rmax and breadth for every posterior draw.
@@ -95,11 +95,11 @@ curve_metrics <- function(draws) {
   chunks <- split(seq_len(nrow(draws)), ceiling(seq_len(nrow(draws)) / 5000))
   map_dfr(chunks, function(rows) {
     d      <- draws[rows, ]
-    curves <- sapply(TEMP_GRID, \(t) eval_tpc(d, t))   #one row per draw, one column per temp
-    rmax   <- eval_tpc(d, d$T_opt)                     #rate at each draw's own T_opt
-    above  <- (curves >= BREADTH_FRAC * rmax) * 1      #1 where the curve is within 80% of rmax
-    t_low  <- TEMP_GRID[max.col(above, ties.method = "first")]  #first temp at >= 80%
-    t_high <- TEMP_GRID[max.col(above, ties.method = "last")]   #last temp at >= 80%
+    curves <- sapply(TEMP_GRID, \(t) eval_tpc(d, t)) #one row per draw, one column per temp
+    rmax   <- eval_tpc(d, d$T_opt) #rate at each draw's own T_opt
+    above  <- (curves >= BREADTH_FRAC * rmax) * 1  #1 where the curve is within 80% of rmax
+    t_low  <- TEMP_GRID[max.col(above, ties.method = "first")] #first temp at >= 80%
+    t_high <- TEMP_GRID[max.col(above, ties.method = "last")] #last temp at >= 80%
     tibble(rmax = rmax, breadth = t_high - t_low, t_low80 = t_low, t_high80 = t_high)
   })
 }
@@ -109,21 +109,21 @@ curve_metrics <- function(draws) {
 #Returns a matrix: one row per simulated dataset, one column per observation.
 simulate_yrep <- function(draws, temps, n_rep = 500) {
   d   <- draws[sample(nrow(draws), n_rep), ]
-  mu  <- sapply(temps, \(t) eval_tpc(d, t))              #predicted mean for each draw x temp
-  sdv <- sqrt(d$sigma.sq)                                #recycled down the columns
-  u   <- runif(length(mu), pnorm(0, mu, sdv), 1)         #uniform above the truncation point
+  mu  <- sapply(temps, \(t) eval_tpc(d, t)) #predicted mean for each draw x temp
+  sdv <- sqrt(d$sigma.sq) #recycled down the columns
+  u   <- runif(length(mu), pnorm(0, mu, sdv), 1) #uniform above the cutoff point
   matrix(qnorm(pmin(u, 1 - 1e-12), mu, sdv), nrow = n_rep)
 }
 
-#### 3. FIT THE MODELS ####
+#### FIT THE MODELS ####
 #Each b_TPC() call compiles C++ code that stays loaded in R, and R can only hold ~600 of these.
-#So fit ONE rate type per R session:
+#So fit ONE rate type per R session
 #  set PR_TO_RUN -> run sections 1-3 -> restart R -> repeat for the other two rate types.
 
 PR_TO_RUN <- "Respiration"   # "NetPhoto", "GrossPhoto" or "Respiration"
 
-summary_list <- list()
-draws_list   <- list()
+summary_list <- list() #create summary list object to fill
+draws_list   <- list() #create draws list object to fill
 
 for (frag in unique(df_clean$frag_ID[df_clean$PR == PR_TO_RUN])) {
   
@@ -153,7 +153,7 @@ for (frag in unique(df_clean$frag_ID[df_clean$PR == PR_TO_RUN])) {
   
   #Estimates (median, 95% HPD) and convergence diagnostics for every parameter,
   #calculated from ALL draws
-  summary_list[[key]] <- summarise_draws(draws, median, hpd95, "rhat", "ess_bulk", "ess_tail") |>
+  summary_list[[key]] <- summarize_draws(draws, median, hpd95, "rhat", "ess_bulk", "ess_tail") |>
     mutate(PR = PR_TO_RUN, frag_ID = frag)
   
   #Save a thinned set of draws for plotting
@@ -161,11 +161,13 @@ for (frag in unique(df_clean$frag_ID[df_clean$PR == PR_TO_RUN])) {
     mutate(PR = PR_TO_RUN, frag_ID = frag)
 }
 
-##Save RDS of data - restart R to clear cache
 saveRDS(list(summary = bind_rows(summary_list), draws = bind_rows(draws_list)),
         here("Data", "RespoFiles", "TPC", paste0("bayes_results_", PR_TO_RUN, ".rds")))
 
-#### 4. COMBINE THE THREE RATE TYPES ####
+##Save RDS of data - then restart R to clear cache
+#Repeat for other two rate types!!
+
+#### COMBINE THE THREE RATE TYPES ####
 #Run after all three rate types have been fitted and saved (rerun sections 1-2 first)
 
 results <- map(c("NetPhoto", "GrossPhoto", "Respiration"),
@@ -176,8 +178,8 @@ summary_all <- map(results, "summary") |> list_rbind() |>
   rename(param = variable) |>
   left_join(species_meta, by = "frag_ID")
 
-#### 5. MODEL DIAGNOSTICS ####
-#R-hat:    do the chains agree? Good if < 1.01
+#### MODEL DIAGNOSTICS ####
+#R-hat: do the chains agree? Good if < 1.01
 #Bulk ESS: effective number of independent draws for the median. Good if > 400
 #Tail ESS: effective number of independent draws for the 95% interval. Good if > 400
 
@@ -190,16 +192,18 @@ diagnostics <- summary_all |>
 
 #diagnostics
 
-#Quick overview: how many models pass each check, by rate type and parameter
+#How many models pass each check - by rate type and parameter
 diag_summary <- diagnostics |>
   group_by(PR, param) |>
-  summarise(across(ends_with("_flag"), \(x) sum(x == "good")), n = n(), .groups = "drop")
+  summarize(across(ends_with("_flag"), \(x) sum(x == "good")), n = n(), .groups = "drop")
 
 write_csv(diagnostics, here("Data", "RespoFiles", "TPC", "bayes_diagnostics.csv"))
 
-#### 6. PARAMETER ESTIMATES ####
+##Remove bad data from diagnostics (where ess <400 and rhat >1.01)
+
+#### PARAMETER ESTIMATES ####
 #One row per model: posterior median and 95% HPD interval for each parameter.
-#Only trust a model's estimates if its diagnostics above are good.
+#Only trust a model's estimates if its diagnostics above are good
 
 params_summary <- summary_all |>
   select(PR, frag_ID, full_species, species_ID, param, median, lower, upper) |>
@@ -214,9 +218,9 @@ params_summary <- summary_all |>
 
 write_csv(params_summary, here("Data", "RespoFiles", "TPC", "bayes_params.csv"))
 
-#### 7. POSTERIOR PREDICTIVE CHECKS ####
-#Simulate new data from each fitted model and compare it with the real data.
-#If the model fits well, the real data should look like a typical simulated dataset.
+#### POSTERIOR PREDICTIVE CHECKS ####
+#Simulate new data from each fitted model and compare it with the real data
+#If the model fits well, the real data should look like a typical simulated dataset
 
 plot_ppc <- function(pr, frag) {
   obs   <- df_clean  |> filter(PR == pr, frag_ID == frag)
@@ -236,11 +240,12 @@ plot_ppc <- function(pr, frag) {
 
 models <- distinct(draws_all, PR, frag_ID)
 
+#save all models into one pdf (takes a while with lots of models!)
 pdf(here("Output", "TPC", "Graphs", "bayes_ppc_all_models.pdf"), width = 15, height = 5)
 walk2(models$PR, models$frag_ID, \(pr, frag) print(plot_ppc(pr, frag)))
 dev.off()
 
-#### 8. TPC PLOTS ####
+#### TPC PLOTS ####
 
 PnR_clean <- df_clean |> left_join(species_meta, by = "frag_ID")
 
