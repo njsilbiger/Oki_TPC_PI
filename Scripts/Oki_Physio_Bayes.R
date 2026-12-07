@@ -128,7 +128,7 @@ library(pairwiseAdonis)
 # sym_avg <- sym_add %>%
 #   group_by(frag_ID) %>% mutate(count_avg = mean(count_2)) %>%
 #   mutate(count_se = sd(count_2)/sqrt(length(count_2))) %>%
-#   #check to see which have highest error and look at add data for those >15%
+#   #check to see which have highest error and look at add data for those
 #   mutate(count_var = count_se/count_avg) %>%
 #   filter(rep == 6) #keep only one row of data for each
 # 
