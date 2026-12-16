@@ -28,8 +28,8 @@ library("microViz"); packageVersion("microViz") #‘0.12.7’
 library("nnet"); packageVersion("nnet") #‘7.3.20’
 library("car"); packageVersion("car") #‘3.1.3’
 library("emmeans"); packageVersion("emmeans") #‘2.0.0’
-library("here"); packageVersion("here") #‘1.0.2’
 library("tidymodels"); packageVersion("tidymodels") #1.0.5
+library("here"); packageVersion("here") #‘1.0.2’
 #here() starts at /Users/mayapowell/Documents/Castillo_Lab/CW_2020/CW_2020_Repo
 
 ####INITIAL DATA PROCESSING####
@@ -74,14 +74,14 @@ library("tidymodels"); packageVersion("tidymodels") #1.0.5
 #                tax_table(mtaxa_all))
 # ps_all
 # #415 taxa and 96 samples
-
-##save data
-saveRDS(ps, here("Data/ITS2/ps.its2.RDS"))
-saveRDS(ps_all, here("Data/ITS2/ps.its2.all.RDS"))
+# 
+# ##save data
+# saveRDS(ps, here("Data/ITS2/ps.its2.RDS"))
+# saveRDS(ps_all, here("Data/ITS2/ps.its2.all.RDS"))
 
 #####READ IN DATA####
-ps <- readRDS(here("Data/ITS2/ps.its2.RDS"))
-ps_all <- readRDS(here("Data/ITS2/ps.its2.all.RDS"))
+ps <- readRDS(here::here("Data/ITS2/ps.its2.RDS"))
+ps_all <- readRDS(here::here("Data/ITS2/ps.its2.all.RDS"))
 
 #create relative dataframes using the no-duplicate (nd) dataframes
 ps.rel <- transform_sample_counts(ps, function(x) x / sum(x))
@@ -121,14 +121,18 @@ gg.bar <- plot_bar(ps.rel,"frag_ID",fill="Majority_ITS2")+
   theme_classic(base_size = 18) +
   facet_wrap(~ full_species, scales = "free_x", nrow = 2) +
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
-  scale_fill_manual(name = "Majority \nITS2 Type", values = maj_its2_colors)+
+  scale_fill_manual(name = "Majority \nITS2 Type", values = maj_its2_colors, guide = guide_legend(ncol = 1))+
   ylab("Relative Abundance")+
   xlab("Sample ID") +
   theme(legend.position = "right",
         axis.text.x = element_text(angle = 90, size = 15),axis.ticks.x = element_blank(),
         strip.text = element_text(face = "italic"))
 gg.bar
-ggsave(gg.bar, file=here("Output/ITS2/its2.coralspecies.pdf"), h = 8, w = 16)
+ggsave(gg.bar, file=here::here("Output/ITS2/its2.coralspecies.pdf"), h = 8, w = 16)
+ggsave(gg.bar, file=here::here("Output/ITS2/its2.coralspecies.png"), h = 8, w = 16)
+
+##save data
+saveRDS(gg.bar, here::here("Data/ITS2/its2.barplot.RDS"))
 
 ## All ITS2 types - top 10% relative abundance
 #taxa_all <- as.data.frame(ps.all.rel.div@tax_table)
@@ -156,15 +160,15 @@ gg.bar.all <- plot_bar(ps.all.rel.div,"frag_ID",fill="DIV")+
   theme_classic(base_size = 18) +
   facet_wrap(~ full_species, scales = "free_x", nrow = 2) +
   theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust=1))+
-  scale_fill_manual(name = "ITS2 DIV", values = all_its2_colors)+
+  scale_fill_manual(name = "ITS2 DIV", values = all_its2_colors, , guide = guide_legend(ncol = 2))+
   ylab("Relative Abundance")+
   xlab("Sample ID") +
   theme(legend.position = "right",
         axis.text.x = element_text(angle = 90, size = 15),axis.ticks.x = element_blank(),
         strip.text = element_text(face = "italic"))
 gg.bar.all
-ggsave(gg.bar.all, file=here("Output/ITS2/its2.all.coralspecies.pdf"), h = 8, w = 16)
-
+ggsave(file=here::here("Output/ITS2/its2.all.coralspecies.pdf"), gg.bar.all, h = 8, w = 16)
+ggsave(file=here::here("Output/ITS2/its2.all.coralspecies.png"), gg.bar.all, h = 8, w = 16)
 
 ##Get dominant types to add to metadata
 

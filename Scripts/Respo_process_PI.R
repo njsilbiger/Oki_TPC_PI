@@ -307,16 +307,19 @@ sp_cols <- c(
   "Montipora aequituberculata" = '#ed8b00',
   "Montipora vietnamensis" = '#efbc82',
   "Pachyseris rugosa" = '#edd746',
-  "Pocillopora eydouxi" = '#d0e2af',
+  "Pocillopora grandis" = '#d0e2af',
   "Porites cylindrica" = '#45681e',
   "Porites rus" = '#7bbcd5',
   "Turbinaria frondens" = '#00496f'
 )
 
+set.seed(8)
+
 #read in data
 RespoR_Normalized <- read_csv(here("Data","RespoFiles","PI","Respo_RNormalized_AllPIRates.csv"))
 sp_names <- read_csv(here("Data/species_names.csv"))
 RespoR_Normalized <- RespoR_Normalized %>% left_join(sp_names, by = "species")
+RespoR_Normalized$full_species <- gsub('eydouxi', 'grandis', RespoR_Normalized$full_species)
 
 #full_species list:
 #ahya, elam, fcom, maeq, mvie, pcyl, peyo, prug, prus, tfro
@@ -411,8 +414,9 @@ for (i in unique(RespoR_Normalized$full_species)) {
 
 all_nls_PI_plots <- ggarrange(plotlist = plot_list, ncol = 5, nrow = 2)
 all_nls_PI_plots
+ggsave(here("Output/PI/ikonik_publishable_plot.png"), all_nls_PI_plots, width = 20, height = 8)
 ggsave(here("Output/PI/ikonik_publishable_plot.pdf"), all_nls_PI_plots, width = 20, height = 8)
-View(nls_model_coef_all)
+#View(nls_model_coef_all)
 write.csv(nls_model_coef_all, here("Output/PI/nls_model_coef_all.csv"))
 
 ###Get temperature data across all runs

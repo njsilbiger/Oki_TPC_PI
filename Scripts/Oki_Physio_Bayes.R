@@ -1,23 +1,39 @@
 #####Okinawa Bulk Coral Physiology 2025
-###Bayesian analysis
+###Bayesian analysis of physiology metrics
 ##Maya Powell
 #Created November 3rd 2026
 
-######Setup
+#### Setup ####
 
-#Load in libraries
-
-#install packages as needed
 library(tidyverse)
-library(here)
-library(dplyr)
-library(ggplot2)
 library(ggpubr)
 library(patchwork)
 library(brms)
 library(tidybayes)
+library(posterior)
+library(performance)
 library(vegan)
 library(pairwiseAdonis)
+library(here)
+
+seed    <- 8
+out_dir <- here("Output/Physio_Bayes") #figures and tables
+mod_dir <- here("Data/Bayes_Physio/models") #saved model fits
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(mod_dir, recursive = TRUE, showWarnings = FALSE)
+
+species_colors <- c(
+  "Acropora hyacinthus" = '#d8aedd',
+  "Echinopora lamellosa" = '#ba7999',
+  "Favites complanata"   = '#dd4124',
+  "Montipora aequituberculata" = '#ed8b00',
+  "Montipora vietnamensis" = '#efbc82',
+  "Pachyseris rugosa" = '#edd746',
+  "Pocillopora grandis" = '#d0e2af',
+  "Porites cylindrica" = '#45681e',
+  "Porites rus" = '#7bbcd5',
+  "Turbinaria frondens" = '#00496f'
+)
 
 #### Initial data processing ####
 
@@ -187,72 +203,60 @@ phys_meta <- read.csv(here("Data", "Physiology", "Physio_meta_all.csv"))
 
 physio <- phys_meta %>% left_join(all_physio, by = "frag_ID")
 
-### Initial data checks ###
+#Metrics to analyse (log-transformed where right-skewed)
+metrics <- c("sym_cm2_106","afdw_log", "chla_log", "chla_sym_log", "prot_log")
 
-#names(all_physio)
-metrics_all <- physio |> 
-  select(afdw_mg_cm2,chla_ug_cm2_mean,chla_pg_sym,sym_cm2_106,prot_ug_cm2,
-         afdw_log,chla_log,chla_sym_log,sym_cm2_106_log,prot_log) |> 
-  names()
+#### Outliers ####
+#Within each metric, each value is compared to its species median.
+#Values with a robust (MAD-based) z-score > 3 are flagged (Leys et al. 2013)
+#and set to NA for that metric only (the rest of the fragment is kept).
 
-hist <- physio |>
-  pivot_longer(all_of(metrics_all)) |>
-  ggplot(aes(value)) +
+outliers <- physio |>
+  select(frag_ID, full_species, all_of(metrics)) |>
+  pivot_longer(all_of(metrics), names_to = "metric") |>
+  filter(!is.na(value)) |>
+  group_by(metric, full_species) |>
+  mutate(resid = value - median(value)) |>
+  group_by(metric) |>
+  mutate(outlier = as.logical(check_outliers(resid, method = "zscore_robust", threshold = 3))) |>
+  ungroup()
+
+outliers |> filter(outlier) #can look at outlier values
+
+physio_clean <- physio |>
+  pivot_longer(all_of(metrics), names_to = "metric") |>
+  left_join(outliers |> select(frag_ID, metric, outlier), by = c("frag_ID", "metric")) |>
+  mutate(value = if_else(outlier %in% TRUE, NA_real_, value)) |>
+  select(-outlier) |>
+  pivot_wider(names_from = metric, values_from = value)
+
+#### Data checks ####
+
+physio_long <- physio_clean |> pivot_longer(all_of(metrics), names_to = "metric")
+
+#histograms
+ggplot(physio_long, aes(value)) +
   geom_histogram() +
-  facet_wrap(~name, scales = "free")
-hist
+  facet_wrap(~metric, scales = "free")
 
-qq <- physio |>
-  pivot_longer(all_of(metrics_all)) |>
-  ggplot(aes(sample = value)) +
+#qq plots
+ggplot(physio_long, aes(sample = value)) +
   stat_qq() + stat_qq_line() +
-  facet_wrap(~name, scales = "free")
-qq
+  facet_wrap(~metric, scales = "free")
 
-norm_tests <- physio |>
-  pivot_longer(all_of(metrics_all)) |>
-  group_by(name) |>
+#normality test
+physio_long |>
+  group_by(metric) |>
   summarise(p = shapiro.test(value)$p.value)
-norm_tests
-
-#use these as the final metrics to assess for physio
-metrics_final <- physio |> 
-  select(sym_cm2_106,afdw_log,chla_log,chla_sym_log,prot_log) |> 
-  names()
-#"sym_cm2_106","afdw_log","chla_log","chla_sym_log","sym_cm2_106_log","prot_log" 
-
-### Bayesian model setup ####
-seed <- 8
-out_dir <- here("Data/Bayes_Physio")
-mod_dir <- file.path(out_dir, "models")
-dir.create(mod_dir, recursive = TRUE, showWarnings = FALSE)
-
-theme_set(theme_classic(base_size = 12))
-
-species_colors <- c(
-  "Acropora hyacinthus" = '#d8aedd',
-  "Echinopora lamellosa" = '#ba7999',
-  "Favites complanata"   = '#dd4124',
-  "Montipora aequituberculata" = '#ed8b00',
-  "Montipora vietnamensis" = '#efbc82',
-  "Pachyseris rugosa" = '#edd746',
-  "Pocillopora grandis" = '#d0e2af',
-  "Porites cylindrica" = '#45681e',
-  "Porites rus" = '#7bbcd5',
-  "Turbinaria frondens" = '#00496f'
-)
 
 #### Bayesian models ####
+#One model per metric: metric ~ species (Gaussian)
+#Prior on species differences: Normal(0, 2.5 * SD(y)), in the metric's own units.
+#This is weakly informative: it allows any realistic difference between species.
 
-#create bayesian linear models
-#priors for gaussian:
-#Normal(0, 2.5 * SD(y))   (differences in original units)
-d <- physio |> mutate(full_species = factor(full_species))
+d <- physio_clean |> mutate(full_species = factor(full_species))
 
-metrics_final <- physio |> 
-  select(sym_cm2_106,afdw_log,chla_log,chla_sym_log,prot_log) |> 
-  names()
-
+#Data for one metric (drops NAs)
 metric_data <- function(m) {
   d |>
     transmute(full_species, y = .data[[m]]) |>
@@ -260,82 +264,53 @@ metric_data <- function(m) {
     droplevels()
 }
 
-# Model formula (same for every metric)
-species_mod <- bf(y ~ full_species, family = gaussian())
-
-fit_model <- function(m, prior_only = FALSE) {
+fit_model <- function(m) {
   dm <- metric_data(m)
-  b_prior <- prior_string(sprintf("normal(0, %s)", signif(2.5 * sd(dm$y), 3)),
-                          class = "b")
   brm(
-    species_mod,
-    data         = dm,
-    prior        = b_prior,
-    sample_prior = if (prior_only) "only" else "no",
-    chains = 4, iter = 2000, warmup = 1000, cores = 4,
+    y ~ full_species,
+    family  = gaussian(),
+    data    = dm,
+    prior   = prior_string(sprintf("normal(0, %s)", signif(2.5 * sd(dm$y), 3)), class = "b"),
+    chains  = 4, iter = 10000, warmup = 2000, cores = 4,
     control = list(adapt_delta = 0.95),
-    seed = seed,
-    file = file.path(mod_dir, paste0(m, "_gaussian", if (prior_only) "_prioronly" else "")),
-    file_refit = "on_change"
+    seed    = seed,
+    file    = file.path(mod_dir, m), #saves the fit; re-running loads it instead of refitting
+    file_refit = "on_change" #refits only if the data or model change
   )
 }
 
-#fit all metrics
-##THIS STEP RUNS THE MODELS AND TAKES A WHILE (~5min)
-fits <- map(set_names(metrics_final), fit_model)
+##THIS STEP RUNS THE MODELS AND TAKES A WHILE (~10 min)
+#unless you already ran and then just loads model
+fits <- map(set_names(metrics), fit_model)
 
-#model summaries
 map(fits, summary)
 
-# Posterior draws of each species' expected value
-get_epred <- function(fit, m) {
-  dm   <- metric_data(m)
-  newd <- tibble(full_species = factor(levels(dm$full_species),
-                                       levels = levels(dm$full_species)))
-  fit |>
-    epred_draws(newdata = newd) |>
-    ungroup() |>
-    mutate(metric = m)
-}
+#### Diagnostics ####
 
-# All pairwise contrasts between species
-get_contrasts <- function(fit, m) {
-  out <- get_epred(fit, m) |>
-    compare_levels(.epred, by = full_species, comparison = "pairwise") |>
-    ungroup() |>
-    group_by(contrast = full_species) |>
-    summarise(
-      median = median(.epred),
-      lower  = quantile(.epred, 0.025),
-      upper  = quantile(.epred, 0.975),
-      pd     = max(mean(.epred > 0), mean(.epred < 0)),  # probability of direction
-      .groups = "drop"
-    ) |>
-    mutate(metric = m,
-           excludes_zero = sign(lower) == sign(upper),
-           .before = 1)
-  
-  # For log-transformed metrics, also give the ratio between species
-  # (exp of a log difference = ratio of geometric means)
-  if (str_detect(m, "_log$")) {
-    out <- out |>
-      mutate(ratio_median = exp(median),
-             ratio_lower  = exp(lower),
-             ratio_upper  = exp(upper))
-  }
-  out
-}
+##Rhat and ESS
+#Rhat: do the 4 chains agree? Good if < 1.01
+#Bulk ESS: effective number of independent draws for the median/mean. Good if > 400
+#Tail ESS: same, for the 95% interval limits. Good if > 400
+diagnostics <- imap_dfr(fits, \(fit, m)
+                        summarise_draws(as_draws_df(fit), "rhat", "ess_bulk", "ess_tail") |>
+                          filter(str_detect(variable, "^b_|^sigma$")) |>   #model parameters only
+                          mutate(metric = m, .before = 1)) |>
+  mutate(rhat_flag     = if_else(rhat < 1.01,    "good", "bad"),
+         ess_bulk_flag = if_else(ess_bulk > 400, "good", "bad"),
+         ess_tail_flag = if_else(ess_tail > 400, "good", "bad"))
 
-AllContrasts <- imap_dfr(fits, get_contrasts)
-#AllContrasts
+#diagnostics
+#diagnostics |> filter(if_any(ends_with("_flag"), \(x) x == "bad"))   #anything to worry about?
+#yayyyy all look good!
 
-write_csv(AllContrasts, here("Output/Physio_Bayes", "species_contrasts.csv"))
+write_csv(diagnostics, file.path(out_dir, "model_diagnostics.csv"))
+#rhat max 1.0008010
+#ess bulk min 7310.252
+#ess tail min 11887.06
 
-# Species estimates (posterior median + 95% CrI) - useful for plotting later
-AllEpred <- imap_dfr(fits, get_epred)
-SpeciesEst <- AllEpred |>
-  group_by(metric, full_species) |>
-  median_qi(.epred)
+##Posterior predictive checks
+#Does data simulated from the model look like the real data?
+#Top: all data. Bottom: by species. The dark line (data) should sit within the light lines (simulations).
 
 #### Posterior predictive (pp!) checks by species ####
 pp_species <- function(fit, m) {
@@ -343,94 +318,137 @@ pp_species <- function(fit, m) {
     ggtitle(paste(m))
   p2 <- pp_check(fit, type = "dens_overlay_grouped",
                  group = "full_species", ndraws = 50) +
+    facet_wrap(~group, scales = "free") +
     ggtitle("Density by species")
   p <- p1 / p2 + plot_layout(heights = c(1, 2))
-  ggsave(here("Output/Physio_Bayes", paste0(m, "_ppcheck.png")), p, width = 12, height = 10)
+  ggsave(file.path(out_dir, paste0(m, "_ppcheck.png")), p, width = 12, height = 10)
   p
 }
 
 pp_plots <- imap(fits, pp_species)
 #pp_plots$afdw_log
 
-#### Species plots - raw data + posterior estimates ####
+#### Species estimates and contrasts ####
 
-#labels
-metric_labels <- c(
-  afdw_mg_cm2      = expression("Biomass" ~ (mg ~ cm^{-2})),
-  chla_ug_cm2_mean = expression("Chlorophyll a" ~ (mu*g ~ cm^{-2})),
-  chla_pg_sym      = expression("Chlorophyll a" ~ (pg ~ symbiont^{-2})),
-  prot_ug_cm2      = expression("Protein" ~ (mu*g ~ cm^{-2})),
-  sym_cm2_106      = expression("Symbionts" ~ (cells ~ cm^{-2} ~ x ~ 10^{6}))
-)
+#Posterior draws of each species mean
+get_epred <- function(fit, m) {
+  sp   <- levels(metric_data(m)$full_species)
+  newd <- tibble(full_species = factor(sp, levels = sp))
+  fit |>
+    epred_draws(newdata = newd) |>
+    ungroup() |>
+    mutate(metric = m)
+}
 
-# Raw (untransformed) column for each modelled metric, used for points + labels
-raw_cols <- c(
-  afdw_log     = "afdw_mg_cm2",
-  chla_log     = "chla_ug_cm2_mean",
-  chla_sym_log = "chla_pg_sym",
-  prot_log     = "prot_ug_cm2",
-  sym_cm2_106  = "sym_cm2_106"
+AllEpred <- imap_dfr(fits, get_epred)
+
+#Species medians + 95% credible intervals (log metrics are on the log scale here)
+SpeciesEst <- AllEpred |>
+  group_by(metric, full_species) |>
+  median_qi(.epred)
+
+write_csv(SpeciesEst, file.path(out_dir, "species_estimates.csv"))
+
+#All pairwise differences between species
+#pd = probability of direction (how sure we are the difference is > 0 or < 0)
+#excludes_zero = TRUE if the 95% interval of the difference does not include 0
+#For log metrics, differences are on the log scale; the ratio columns give
+#exp(difference) = ratio between species (e.g. 1.5 = 50% higher)
+get_contrasts <- function(m) {
+  AllEpred |>
+    filter(metric == m) |>
+    compare_levels(.epred, by = full_species, comparison = "pairwise") |>
+    group_by(contrast = full_species) |>
+    summarise(median = median(.epred),
+              lower  = quantile(.epred, 0.025),
+              upper  = quantile(.epred, 0.975),
+              pd     = max(mean(.epred > 0), mean(.epred < 0)),
+              .groups = "drop") |>
+    mutate(metric = m, excludes_zero = sign(lower) == sign(upper), .before = 1)
+}
+
+AllContrasts <- map_dfr(metrics, get_contrasts) |>
+  mutate(across(c(median, lower, upper),
+                \(x) if_else(str_detect(metric, "_log$"), exp(x), NA_real_),
+                .names = "ratio_{.col}"))
+
+write_csv(AllContrasts, file.path(out_dir, "species_contrasts.csv"))
+
+#### Species plots: raw data + posterior estimates ####
+
+metric_labels <- list(
+  afdw_log     = expression("Biomass" ~ (mg ~ cm^{-2})),
+  chla_log     = expression("Chlorophyll" ~ italic(a) ~ (mu*g ~ cm^{-2})),
+  chla_sym_log = expression("Chlorophyll" ~ italic(a) ~ (pg ~ symbiont^{-1})),
+  prot_log     = expression("Protein" ~ (mu*g ~ cm^{-2})),
+  sym_cm2_106  = expression("Symbionts" ~ (cm^{-2} ~ x ~ 10^{6}))
 )
 
 plot_species <- function(m) {
-  is_log <- str_detect(m, "_log$")
-  raw    <- raw_cols[[m]]
+  is_log <- str_detect(m, "_log$")   #log metrics are plotted back in original units
   
-  # Posterior draws of species means, back-transformed for log metrics
-  # (exp of the mean log = geometric mean, in original units)
   ep <- AllEpred |>
     filter(metric == m) |>
     mutate(est = if (is_log) exp(.epred) else .epred)
   
-  # Order species by posterior medians
+  #Order species from lowest to highest posterior median
   sp_order <- ep |>
     group_by(full_species) |>
-    summarise(med = median(est), .groups = "drop") |>
+    summarise(med = median(est)) |>
     arrange(med) |>
     pull(full_species) |>
     as.character()
   
-  ep <- ep |> mutate(full_species = factor(full_species, levels = sp_order))
+  raw_d <- metric_data(m) |>
+    mutate(y = if (is_log) exp(y) else y)
   
-  # Raw data in original units (same rows that went into the model)
-  raw_d <- d |>
-    filter(!is.na(.data[[m]])) |>
-    transmute(full_species = factor(full_species, levels = sp_order),
-              y = .data[[raw]])
-  
-  p <- ggplot() +
-    geom_jitter(data = raw_d,
-                aes(x = full_species, y = y, color = full_species),
-                width = 0.12, height = 0, size = 2.5, alpha = 0.8) +
-    stat_halfeye(data = ep,
-                 aes(x = full_species, y = est, fill = full_species),
+  p <- ggplot(mapping = aes(x = factor(full_species, levels = sp_order))) +
+    # geom_jitter(data = raw_d, aes(y = y, color = full_species),
+    #             width = 0.25, height = 0, size = 2.5, alpha = 0.8) +
+    # stat_pointinterval(data = ep, aes(y = est),
+    #                    .width = c(0.5, 0.95), point_interval = median_qi,
+    #                    color = "black", point_size = 1.8,
+    #                    show.legend = FALSE) +
+    geom_point(data = raw_d, aes(y = y, color = full_species),
+               size = 2.5, alpha = 0.8) +
+    stat_halfeye(data = ep, aes(y = est, fill = full_species),
                  position = position_nudge(x = 0.25), width = 0.5,
-                 .width = c(0.50, 0.95), point_interval = median_qi,
-                 slab_alpha = 0.5, color = "black", point_size = 1.8,
+                 .width = c(0.5, 0.95), slab_alpha = 0.5, point_size = 1.8,
                  show.legend = FALSE) +
     scale_fill_manual(values = species_colors, guide = "none") +
     scale_color_manual(values = species_colors, breaks = sp_order, name = "Species") +
-    guides(color = guide_legend(override.aes = list(size = 3, alpha = 1))) +
-    labs(x = NULL, y = metric_labels[[raw]]) +
-    theme_bw(base_size = 14) +
+    labs(x = NULL, y = metric_labels[[m]]) +
+    theme_classic(base_size = 14) +
     theme(axis.text.x  = element_blank(),
           axis.ticks.x = element_blank(),
           panel.grid.minor = element_blank(),
           legend.text = element_text(face = "italic"))
   
-  if (is_log) {
-    p <- p + scale_y_log10(breaks = scales::breaks_log(n = 6),
-                           labels = scales::label_comma())
-  }
+  if (is_log) p <- p + scale_y_log10()
   p
 }
 
-species_plots <- map(set_names(metrics_final), plot_species)
+species_plots <- map(set_names(metrics), plot_species)
 
-# Save each plot
 iwalk(species_plots, \(p, m)
-      ggsave(here("Output/Physio_Bayes", paste0(m, "_species_bayes.png")), p,
-             width = 8, height = 4.5))
+      ggsave(file.path(out_dir, paste0(m, "_species_bayes.png")), p, width = 8, height = 4.5))
+
+### Put plots together ###
+phys_plots <- ggarrange(species_plots$chla_log, species_plots$sym_cm2_106, 
+                        species_plots$afdw_log, species_plots$prot_log,
+                        ncol = 2, nrow = 2, legend = "right", common.legend = TRUE,
+                        labels = c("A", "B", "C", "D"), font.label = list(size = 20, color = "black"))
+
+# gg.bar <- readRDS(here::here("Data/ITS2/its2.barplot.RDS"))
+# 
+# physio_plots_main_bayes <- ggarrange(phys_plots, gg.bar,
+#                                 ncol = 1, nrow = 2, legend = "right", common.legend = F,
+#                                 labels = c("A", "E"), heights = c(1.5,1),
+#                                 font.label = list(size = 20, color = "black"))
+# physio_plots_main_bayes
+
+ggsave(here::here("Output/Physio_Bayes","physio_plots_main_bayes.png"), phys_plots, h = 6, w = 10)
+
 
 #### Ordination plot of data ####
 
@@ -520,3 +538,197 @@ physio_plots_bayes <- ggarrange(species_plots$chla_log, species_plots$chla_sym_l
 physio_plots_bayes
 
 ggsave(here("Output/Physio_Bayes","physio_plots_bayes.png"), physio_plots_bayes, h = 8, w = 16)
+
+gg.bar <- readRDS(here::here("Data/ITS2/its2.barplot.RDS"))
+
+#### SYMBIONT GROUP MODELS (species as random effect) ####
+#One model per metric: metric ~ symbiont group + (1 | species)
+#Species is a random effect because symbiont type is largely host-specific:
+#fragments of the same species are not independent evidence about symbionts.
+#Symbiont estimates are for an "average" species, and their uncertainty
+#accounts for how few species host each symbiont group.
+
+#Collapse ITS2 majority types into broader groups
+d <- d |>
+  mutate(sym_group = case_when(
+    Majority_ITS2 == "C15" ~ "C15",
+    Majority_ITS2 %in% c("C1", "C1b", "C1/C42.2") ~ "C1",
+    Majority_ITS2 == "C21a" ~ "C21a",
+    Majority_ITS2 %in% c("C27", "C27/C50a") ~ "C27",
+    Majority_ITS2 %in% c("C50a", "C50a/C50c", "C50a/C21a") ~ "C50",
+    Majority_ITS2 == "D1" ~ "D1",
+    TRUE ~ NA_character_),   #missing ITS2 dropped
+    sym_group = factor(sym_group))
+
+sym_colors <- c(C1 = "#3E7B31", C15 = "#CC79A7", C21a = "#E69F00", C27 = "#AFF6E7",
+                C50 = "#0072B2", D1 = "#D55E00")
+
+#Data for one metric (drops NAs and small groups)
+sym_data <- function(m) {
+  d |>
+    transmute(full_species, sym_group, y = .data[[m]]) |>
+    filter(!is.na(y), !is.na(sym_group), !sym_group == "D1") |>
+    droplevels()
+}
+
+fit_sym_model <- function(m) {
+  dm <- sym_data(m)
+  brm(
+    y ~ sym_group + (1 | full_species),
+    family  = gaussian(),
+    data    = dm,
+    prior   = prior_string(sprintf("normal(0, %s)", signif(2.5 * sd(dm$y), 3)), class = "b"),
+    chains  = 4, iter = 10000, warmup = 2000, cores = 4,
+    control = list(adapt_delta = 0.99), #random effects with few groups need this
+    seed    = seed,
+    file    = file.path(mod_dir, paste0(m, "_sym_speciesRE")),
+    file_refit = "on_change"
+  )
+}
+
+##THIS STEP RUNS THE MODELS AND TAKES A WHILE
+#or just loads already run model if no changes
+fits_sym <- map(set_names(metrics), fit_sym_model)
+
+map(fits_sym, summary)
+
+#### Symbiont model diagnostics ####
+
+##Rhat and ESS (now including the species random-effect SD, sd_full_species__Intercept)
+diagnostics_sym <- imap_dfr(fits_sym, \(fit, m)
+                            summarise_draws(as_draws_df(fit), "rhat", "ess_bulk", "ess_tail") |>
+                              filter(str_detect(variable, "^b_|^sd_|^sigma$")) |>
+                              mutate(metric = m, .before = 1)) |>
+  mutate(rhat_flag     = if_else(rhat < 1.01,    "good", "bad"),
+         ess_bulk_flag = if_else(ess_bulk > 400, "good", "bad"),
+         ess_tail_flag = if_else(ess_tail > 400, "good", "bad"))
+
+#diagnostics_sym |> filter(if_any(ends_with("_flag"), \(x) x == "bad"))   #anything to worry about?
+#none yayyy
+write_csv(diagnostics_sym, file.path(out_dir, "model_diagnostics_symbiont.csv"))
+
+##Posterior predictive checks
+pp_sym <- function(fit, m) {
+  p1 <- pp_check(fit, ndraws = 100) +
+    ggtitle(paste(m))
+  p2 <- pp_check(fit, type = "dens_overlay_grouped",
+                 group = "sym_group", ndraws = 50) +
+    facet_wrap(~group, scales = "free") +
+    ggtitle("Density by symbiont group")
+  p <- p1 / p2 + plot_layout(heights = c(1, 2))
+  ggsave(file.path(out_dir, paste0(m, "_ppcheck_symbiont.png")), p, width = 12, height = 10)
+  p
+}
+
+pp_plots_sym <- imap(fits_sym, pp_sym)
+#pp_plots_sym$topt_gp
+
+#### Symbiont group estimates and contrasts ####
+
+#Posterior draws of each symbiont group's mean, for an average species
+#(re_formula = NA leaves out the species random effects)
+get_epred_sym <- function(fit, m) {
+  grps <- levels(sym_data(m)$sym_group)
+  fit |>
+    epred_draws(newdata = tibble(sym_group = factor(grps, levels = grps)), re_formula = NA) |>
+    ungroup() |>
+    mutate(metric = m)
+}
+
+SymEpred <- imap_dfr(fits_sym, get_epred_sym)
+
+#Symbiont group medians + 95% credible intervals (log metrics are on the log scale here)
+SymEst <- SymEpred |>
+  group_by(metric, sym_group) |>
+  median_qi(.epred)
+
+write_csv(SymEst, file.path(out_dir, "symbiont_estimates.csv"))
+
+#How much species vary within symbiont groups (SD of the species random effect)
+species_sd <- imap_dfr(fits_sym, \(fit, m)
+                       as_draws_df(fit) |>
+                         summarise(median = median(sd_full_species__Intercept),
+                                   lower  = quantile(sd_full_species__Intercept, 0.025),
+                                   upper  = quantile(sd_full_species__Intercept, 0.975)) |>
+                         mutate(metric = m, .before = 1))
+species_sd
+
+#All pairwise differences between symbiont groups
+#pd = probability of direction; excludes_zero = 95% interval of the difference excludes 0
+#For log metrics, ratio columns give exp(difference) = ratio between groups
+get_contrasts_sym <- function(m) {
+  SymEpred |>
+    filter(metric == m) |>
+    compare_levels(.epred, by = sym_group, comparison = "pairwise") |>
+    group_by(contrast = sym_group) |>
+    summarise(median = median(.epred),
+              lower  = quantile(.epred, 0.025),
+              upper  = quantile(.epred, 0.975),
+              pd     = max(mean(.epred > 0), mean(.epred < 0)),
+              .groups = "drop") |>
+    mutate(metric = m, excludes_zero = sign(lower) == sign(upper), .before = 1)
+}
+
+SymContrasts <- map_dfr(metrics, get_contrasts_sym) |>
+  mutate(across(c(median, lower, upper),
+                \(x) if_else(str_detect(metric, "_log$"), exp(x), NA_real_),
+                .names = "ratio_{.col}"))
+
+#SymContrasts |> filter(excludes_zero)   #which pairs differ?
+
+write_csv(SymContrasts, file.path(out_dir, "symbiont_contrasts.csv"))
+
+#### Symbiont plots: raw data + posterior estimates ####
+#Points = fragments, colored by species (shows which species make up each group)
+#Halfeyes = posterior of each symbiont group's mean for an average species
+
+plot_sym <- function(m) {
+  is_log <- str_detect(m, "_log$")   #log metrics are plotted back in original units
+  
+  ep <- SymEpred |>
+    filter(metric == m) |>
+    mutate(est = if (is_log) exp(.epred) else .epred)
+  
+  #Order symbiont groups from lowest to highest posterior median
+  grp_order <- ep |>
+    group_by(sym_group) |>
+    summarise(med = median(est)) |>
+    arrange(med) |>
+    pull(sym_group) |>
+    as.character()
+  
+  raw_d <- sym_data(m) |>
+    mutate(y = if (is_log) exp(y) else y)
+  
+  p <- ggplot(mapping = aes(x = factor(sym_group, levels = grp_order))) +
+    geom_point(data = raw_d, aes(y = y, color = full_species),
+               position = position_jitter(width = 0.1, height = 0, seed = 8),
+               size = 2.5, alpha = 0.8) +
+    stat_halfeye(data = ep, aes(y = est, fill = sym_group),
+                 position = position_nudge(x = 0.3), width = 0.5,
+                 .width = c(0.5, 0.95), slab_alpha = 1, point_size = 1.8,
+                 show.legend = FALSE) +
+    scale_fill_manual(values = sym_colors, guide = "none") +
+    scale_color_manual(values = species_colors, name = "Species") +
+    labs(x = "Symbiont Type", y = metric_labels[[m]]) +
+    theme_classic(base_size = 14) +
+    theme(panel.grid.minor = element_blank(),
+          legend.text = element_text(face = "italic"))
+  
+  if (is_log) p <- p + scale_y_log10()
+  p
+}
+
+sym_plots <- map(set_names(metrics), plot_sym)
+
+iwalk(sym_plots, \(p, m)
+      ggsave(file.path(out_dir, paste0(m, "_symbiont_bayes.png")), p, width = 8, height = 4.5))
+
+#Supplementary figure of all symbiont for physio:
+sym_physio_plots <- ggarrange(sym_plots$chla_log, sym_plots$sym_cm2_106, 
+                        sym_plots$afdw_log, sym_plots$prot_log,
+                        ncol = 2, nrow = 2, legend = "right", common.legend = TRUE,
+                        labels = c("A", "B", "C", "D"), font.label = list(size = 20, color = "black"))
+sym_physio_plots
+ggsave(here("Output/Physio_Bayes","sym_physio_plots_supp_bayes.png"), sym_physio_plots, h = 7, w = 10)
+

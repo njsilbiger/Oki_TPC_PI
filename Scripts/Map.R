@@ -108,6 +108,9 @@ aqua_temp <- read_csv(here("Data/TiltMeterData/2025_NOAA_Satellite_Temp.csv"))
 aqua_temp <- aqua_temp %>% 
   filter(timestamp > as_date("2025-01-01"),
          timestamp < as_date("2025-12-31"))
+max(aqua_temp$satellite_temperature_noaa) #30.28
+mean(aqua_temp$satellite_temperature_noaa) #25.62
+min(aqua_temp$satellite_temperature_noaa) #20.20
 
 #temp plot
 temp_plot <- ggplot(temp, aes(y = Temperature, x = DateTime)) +
@@ -150,10 +153,6 @@ noaa_temp_plot <- ggplot(aqua_temp) +
                    date_labels = "%b")
 noaa_temp_plot
 ggsave(here("Output", "Okinawa_map", "noaa_2025_temp_plot.pdf"), noaa_temp_plot, h = 4, w = 12)
-
-max(aqua_temp$satellite_temperature_noaa) #30.28
-mean(aqua_temp$satellite_temperature_noaa) #25.62
-min(aqua_temp$satellite_temperature_noaa) #20.20
 
 
 ##Create figure 1 for paper
@@ -312,14 +311,14 @@ p <- ggplot(df, aes(x = temp, y = rate_mean)) +
   annotate("text",
            x = Topt_eff + 2.3, y = Rmax_eff, hjust = 0, vjust = 0,
            label = "R['max']",
-           parse = TRUE, size = 8, color = "red") +
+           parse = TRUE, size = 6, color = "red") +
   
   # Topt: vertical dashed line + parsed label near x-axis
   geom_vline(xintercept = Topt, linetype = 2) +
   annotate("text",
-           x = Topt, y = 0, vjust = 0.5, hjust = 1.3,
+           x = Topt, y = 0, vjust = 0.2, hjust = 1.2,
            label = "T['opt']",
-           parse = TRUE, size = 8, color = "red") +
+           parse = TRUE, size = 6, color = "red") +
   
   # Breadth (FWHM): double-headed arrow at half height + ticks + label
   annotate("segment",
@@ -329,7 +328,7 @@ p <- ggplot(df, aes(x = temp, y = rate_mean)) +
   annotate("text",
            x = 29, y = 0.85,
            label = "breadth",
-           parse = TRUE, size = 8, color = "red") +
+           parse = TRUE, size = 6, color = "red") +
   
   # E (activation energy) schematic on rising limb + label
   annotate("segment",
@@ -339,7 +338,7 @@ p <- ggplot(df, aes(x = temp, y = rate_mean)) +
   annotate("text",
            x = 24, y = 1,
            label = "e",
-           parse = TRUE, hjust = -0.5, vjust = 0.5, size = 8, color = "red") +
+           parse = TRUE, hjust = -0.5, vjust = 0.5, size = 6, color = "red") +
   # annotate("text", x = CTmin, y = 0.2, vjust = 1.6, hjust = -0.05,
   #          label = "CT['min']", parse = TRUE, size = 8, color = "slategray4") +
   # annotate("text", x = CTmax, y = 0.2, vjust = 1.6, hjust = -0.01,
@@ -347,7 +346,7 @@ p <- ggplot(df, aes(x = temp, y = rate_mean)) +
   labs(x = expression("Temperature ("*degree*C*")"),
        y = expression("Rate" ~ (mu*mol ~ cm^{-2} ~ h^{-1}))) +
   coord_cartesian(ylim = c(0, Rmax*1.15)) +
-  theme_classic(base_size = 22)+
+  theme_classic(base_size = 14)+
   xlim(20,36)
 
 p

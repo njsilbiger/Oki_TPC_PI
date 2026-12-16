@@ -1,9 +1,9 @@
 #Bayesian thermal performance curves (TPCs) with bayesTPC
 #Maya Powell
-#
+
 #Fit Bayesian TPC to every fragment for net photosynthesis, gross photosynthesis and respiration, then combines the results
 #Diagnostics table (R-hat, bulk ESS, tail ESS) for every parameter of every model w/ good/bad flag for each
-#Estimates (posterior median and 95% HPD interval) for topt, e, rmax, and breadth (some from model, some calculated from fitted curve)
+#Estimates (posterior median and 95% equal-tailed credible interval) for topt, e, rmax, and breadth (some from model, some calculated from fitted curve)
 #Posterior predictive check (PPC) plots for every model in one PDF
 #Fitted TPCs plots
 
@@ -19,7 +19,6 @@ library(tidyverse)
 library(nimble) #mcmc
 #remotes::install_github("johnwilliamsmithjr/bayesTPC")
 library(bayesTPC)
-library(coda) #HPD intervals
 library(posterior) #R-hat and ESS
 library(bayesplot) #posterior predictive check plots
 library(ggplot2)
@@ -39,7 +38,7 @@ library(ggpubr)
 #  breadth  width of the curve (ºC) where the rate is at least 80% of rmax. Low/cool edge (t_low80) often <24.5 ºC - extrapolation of rising side of curve
 get_default_model_specification("pawar_shsch")
 
-T_REF     <- 27 #reference temperature (ºC), middle of our measured range (24.5-34)
+T_REF     <- 27 #reference temperature (ºC)
 NITER     <- 20000 #MCMC iterations per chain
 BURN      <- 5000 #iterations discarded at the start of each chain (burn-in)
 NCHAINS   <- 4 #independent chains (R-hat compares them, >= 4 chains good for rhat)
@@ -79,14 +78,16 @@ eval_tpc <- function(draws, Temp) {
                                  Temp = Temp, T_ref = T_REF))
 }
 
-#Median and 95% highest posterior density (HPD) interval of a set of draws
+#Median and 95% equal-tailed credible interval (2.5% and 97.5% quantiles) of a set of draws
 summ_draws <- function(x) {
-  hpd <- HPDinterval(as.mcmc(x), prob = 0.95)
-  tibble(median = median(x), lower = hpd[1], upper = hpd[2])
+  tibble(median = median(x),
+         lower  = quantile(x, 0.025, names = FALSE),
+         upper  = quantile(x, 0.975, names = FALSE))
 }
 
-#95% HPD interval, in a form summarize_draws() can use (gives "lower" and "upper" columns)
-hpd95 <- function(x) HPDinterval(as.mcmc(x), prob = 0.95)[1, ]
+#95% equal-tailed interval, in a form summarize_draws() can use (gives "lower" and "upper" columns)
+eti95 <- function(x) c(lower = quantile(x, 0.025, names = FALSE),
+                       upper = quantile(x, 0.975, names = FALSE))
 
 #rmax and breadth for every posterior draw.
 #Each draw is a whole curve: evaluate it across TEMP_GRID, then find where it is >= 80% of rmax.
@@ -151,9 +152,9 @@ for (frag in unique(df_clean$frag_ID[df_clean$PR == PR_TO_RUN])) {
   draws <- mutate_variables(draws, rmax = m$rmax, breadth = m$breadth,
                             t_low80 = m$t_low80, t_high80 = m$t_high80)
   
-  #Estimates (median, 95% HPD) and convergence diagnostics for every parameter,
+  #Estimates (median, 95% equal-tailed interval) and convergence diagnostics for every parameter,
   #calculated from ALL draws
-  summary_list[[key]] <- summarize_draws(draws, median, hpd95, "rhat", "ess_bulk", "ess_tail") |>
+  summary_list[[key]] <- summarize_draws(draws, median, eti95, "rhat", "ess_bulk", "ess_tail") |>
     mutate(PR = PR_TO_RUN, frag_ID = frag)
   
   #Save a thinned set of draws for plotting
@@ -200,23 +201,45 @@ diag_summary <- diagnostics |>
 write_csv(diagnostics, here("Data", "RespoFiles", "TPC", "bayes_diagnostics.csv"))
 
 ##Remove bad data from diagnostics (where ess <400 and rhat >1.01)
+#drop entire model if any parameters are >1.05
+#otherwise drop only the individual values that fail 
+#R-hat >= 1.01, bulk or tail ESS <= 400
+keep <- diagnostics |>
+  group_by(PR, frag_ID) |>
+  mutate(keep = all(rhat < 1.05) & rhat_flag == "good" & ess_bulk_flag == "good" &
+           ess_tail_flag %in% "good" & !(PR == "Respiration" & param %in% c("breadth", "t_high80"))) |>
+  ungroup() |>
+  select(PR, frag_ID, param, keep)
 
 #### PARAMETER ESTIMATES ####
-#One row per model: posterior median and 95% HPD interval for each parameter.
-#Only trust a model's estimates if its diagnostics above are good
+#One row per model: posterior median and 95% equal-tailed interval for each parameter.
 
-params_summary <- summary_all |>
+parameters_clean <- summary_all |>
+  left_join(keep, by = c("PR", "frag_ID", "param")) |>
+  mutate(across(c(median, lower, upper), \(x) if_else(keep, x, NA_real_))) |>
   select(PR, frag_ID, full_species, species_ID, param, median, lower, upper) |>
   pivot_wider(names_from = param, values_from = c(median, lower, upper),
-              names_glue = "{param}_{.value}") |>
-  select(PR, frag_ID, full_species, species_ID,
-         starts_with("T_opt_"), starts_with("rmax_"), starts_with("breadth_"),
-         starts_with("e_"), starts_with("e_h_"), starts_with("r_tref_"),
-         starts_with("t_low80_"), starts_with("t_high80_"), starts_with("sigma.sq_"))
+              names_glue = "{param}_{.value}")
 
-#params_summary
+#Probability that Topt lies within the measured range, from the posterior draws
+peak_check <- draws_all |>
+  group_by(PR, frag_ID) |>
+  summarise(p_peak_in_range = mean(T_opt < 34), .groups = "drop")
 
-write_csv(params_summary, here("Data", "RespoFiles", "TPC", "bayes_params.csv"))
+parameters_clean <- parameters_clean |>
+  left_join(peak_check, by = c("PR", "frag_ID")) |>
+  mutate(peak_observed = p_peak_in_range >= 0.95,
+         T_opt_report  = case_when(is.na(T_opt_median) ~ NA_character_, #failed diagnostics
+                                   peak_observed       ~ sprintf("%.1f", T_opt_median),
+                                   TRUE                ~ paste0(">", 34)))
+
+#How many fragments have an observed peak, by rate type
+#literally all of the respiration peaks are >34 so it's not estimated by the models
+#so R-topt does not matter for us - don't report
+parameters_clean |> count(PR, peak_observed)
+
+#write clean dataframe to assess parameters in new script
+write_csv(parameters_clean, here("Data", "RespoFiles", "TPC", "bayes_params_clean.csv"))
 
 #### POSTERIOR PREDICTIVE CHECKS ####
 #Simulate new data from each fitted model and compare it with the real data
@@ -246,7 +269,7 @@ walk2(models$PR, models$frag_ID, \(pr, frag) print(plot_ppc(pr, frag)))
 dev.off()
 
 #### TPC PLOTS ####
-
+species_meta$full_species <- gsub('eydouxi', 'grandis', species_meta$full_species)
 PnR_clean <- df_clean |> left_join(species_meta, by = "frag_ID")
 
 sp_cols <- c(
@@ -256,7 +279,7 @@ sp_cols <- c(
   "Montipora aequituberculata" = '#ed8b00',
   "Montipora vietnamensis" = '#efbc82',
   "Pachyseris rugosa" = '#edd746',
-  "Pocillopora eydouxi" = '#d0e2af',
+  "Pocillopora grandis" = '#d0e2af',
   "Porites cylindrica" = '#45681e',
   "Porites rus" = '#7bbcd5',
   "Turbinaria frondens" = '#00496f'
@@ -298,3 +321,83 @@ all_pred_plots
 
 ggsave(here("Output", "TPC", "Graphs", "tpc_pred_all_gp_np_r_bayesian.pdf"),
        all_pred_plots, h = 12, w = 12)
+ggsave(here("Output", "TPC", "Graphs", "tpc_pred_all_gp_np_r_bayesian.png"),
+       all_pred_plots, h = 12, w = 12)
+
+#### RATES AND P:R RATIOS AT EACH TEMPERATURE ####
+#NP, GP and R at each measured temperature for every fragment, from the posterior draws.
+#Daily GP:R and NP:R are calculated for each draw, then summarised (median and 95% equal-tailed interval),
+#so their uncertainty includes the uncertainty of both curves.
+#Day length during the experiment:
+#july 29 13:25:02
+#july 30 13:23:57
+#july 31 13:22:50
+#aug 1 13:21:42
+#aug 2 13:20:33
+#aug 3 13:19:23
+#aug 4 13:18:12
+#use average day length = 13:21 at this time period for L
+#GP:R_day = (GP × L) / (|LEDR| × 24)
+#NP:R_day = (NP × L) / (|LEDR| × 24)
+#using LEDR x 24hrs does overestimate R potential, but still good metric bc just comparison between values here
+#13:21 = 13.35 h of light per day
+
+temps <- sort(unique(df_clean$temp_c_value))
+
+#Models that passed the model-level check (no parameter with R-hat >= 1.05)
+models_ok <- diagnostics |>
+  group_by(PR, frag_ID) |>
+  summarise(model_ok = all(rhat < 1.05), .groups = "drop") |>
+  filter(model_ok)
+
+#Get a fragment's draws for one rate type, or NULL if that model failed
+get_draws <- function(pr, frag) {
+  if (!any(models_ok$PR == pr & models_ok$frag_ID == frag)) return(NULL)
+  draws_all |> filter(PR == pr, frag_ID == frag)
+}
+
+#Summarise draws, or return NAs if the model is missing
+summ_or_na <- function(x) {
+  if (is.null(x)) tibble(median = NA_real_, lower = NA_real_, upper = NA_real_) else summ_draws(x)
+}
+
+#Daily P:R ratio for each draw (NULL if either rate is missing)
+daily_ratio <- function(p, r) {
+  if (is.null(p) || is.null(r)) return(NULL)
+  (p * 13.35) / (abs(r) * 24)
+}
+
+rates_PR <- map_dfr(unique(models_ok$frag_ID), function(frag) {
+  np <- get_draws("NetPhoto",    frag)
+  gp <- get_draws("GrossPhoto",  frag)
+  r  <- get_draws("Respiration", frag)
+  
+  #pair draws one-to-one across the three models (they were fitted independently)
+  n <- min(c(nrow(np), nrow(gp), nrow(r)))
+  if (!is.null(np)) np <- np[seq_len(n), ]
+  if (!is.null(gp)) gp <- gp[seq_len(n), ]
+  if (!is.null(r))  r  <- r[seq_len(n), ]
+  
+  map_dfr(temps, function(t) {
+    np_t <- if (!is.null(np)) eval_tpc(np, t)   #rate at temperature t, for every draw
+    gp_t <- if (!is.null(gp)) eval_tpc(gp, t)
+    r_t  <- if (!is.null(r))  eval_tpc(r,  t)
+    
+    bind_rows(NP       = summ_or_na(np_t),
+              GP       = summ_or_na(gp_t),
+              R        = summ_or_na(r_t),
+              GP_R_day = summ_or_na(daily_ratio(gp_t, r_t)),
+              NP_R_day = summ_or_na(daily_ratio(np_t, r_t)),
+              .id = "metric") |>
+      mutate(frag_ID = frag, temp_c_value = t)
+  })
+}) |>
+  pivot_wider(names_from = metric, values_from = c(median, lower, upper),
+              names_glue = "{metric}_{.value}") |>
+  left_join(species_meta, by = "frag_ID") |>
+  select(frag_ID, full_species, species_ID, temp_c_value,
+         starts_with("NP_median"), starts_with("NP_lower"), starts_with("NP_upper"),
+         starts_with("GP_median"), starts_with("GP_lower"), starts_with("GP_upper"),
+         starts_with("R_"), starts_with("GP_R_day_"), starts_with("NP_R_day_"))
+
+write_csv(rates_PR, here("Data", "RespoFiles", "TPC", "bayes_rates_PR.csv"))
